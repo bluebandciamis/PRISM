@@ -2,3 +2,4 @@
 - Stage 1: ESC in active THANOS states disables THANOS and restores normal camera behavior; ESC disabled retains prior app exit behavior.
 - Stage 2: Gauntlet placement uses `CoordinateMapper` and is intentionally 2D homography/affine warping, not 3D articulation.
 - Stage 2: The real gauntlet asset is absent, so placeholder overlay metadata is generated now.
+- Stage 3: Snap detection uses normalized thumb-to-middle-tip distance and real timestamp intervals.

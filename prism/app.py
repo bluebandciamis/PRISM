@@ -37,6 +37,8 @@ from prism.renderer import ModernGLRenderer, OpenCvFallbackRenderer
 from prism.thanos.mode_controller import ThanosModeController
 from prism.thanos.hand_authentication import HandAuthenticator
 from prism.thanos.gauntlet_overlay import GauntletOverlay
+from prism.thanos.snap_detector import SnapDetector
+from prism.thanos.state import ThanosState
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +148,7 @@ class PrismApp:
         self.thanos = ThanosModeController(self.config.thanos)
         self.thanos_auth = HandAuthenticator(self.config.thanos)
         self.thanos_overlay = GauntletOverlay()
+        self.thanos_snap = SnapDetector(self.config.thanos)
 
         self.effect: EffectType = self.config.default_effect
         self.mask_mode: MaskMode = self.config.default_mask_mode
@@ -248,11 +251,13 @@ class PrismApp:
                 self.state_machine.reset()
                 self.frame_ctrl.dismiss()
                 self.thanos_auth.reset()
+                self.thanos_snap.reset()
                 self._toast("THANOS MODE ON")
             else:
                 self.interpreter.reset()
                 self.state_machine.reset()
                 self.thanos_auth.reset()
+                self.thanos_snap.reset()
                 self._toast("THANOS MODE OFF")
             return
         if self.thanos.active:
@@ -380,6 +385,7 @@ class PrismApp:
                 toast_text=self._active_toast(now),
                 thanos_state=self.thanos.state.value,
                 thanos_status=self.thanos.status_reason,
+                thanos_debug=thanos_debug,
             )
             return frame_bgr, hud_rgba, None, snap
 
@@ -400,6 +406,7 @@ class PrismApp:
 
         thanos_hand = None
         thanos_reason = "THANOS MODE OFF"
+        thanos_debug = ""
         if self.thanos.active:
             thanos_hand, thanos_reason = self.thanos_auth.update(
                 tracking.hands,
@@ -411,6 +418,20 @@ class PrismApp:
             elif thanos_hand is None:
                 self.thanos.tracking_lost()
             self.thanos.status_reason = thanos_reason
+
+            snap_fired, snap_debug = self.thanos_snap.update(
+                thanos_hand,
+                tracking.timestamp_s if tracking.timestamp_s > 0.0 else now,
+                gated=self.thanos.state == ThanosState.EQUIPPED
+                and self.thanos_auth.valid,
+            )
+            if snap_fired:
+                self.thanos.detect_snap()
+                self._toast("SNAP DETECTED")
+            thanos_debug = (
+                f"d={snap_debug.distance:.2f} v={snap_debug.velocity:.2f} "
+                f"score={snap_debug.score:.2f} {snap_debug.phase.value}"
+            )
 
         # Only re-evaluate gesture state machine when a fresh tracking result arrives
         # or smoothly advance dwell timers if tracking is live.
