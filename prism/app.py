@@ -40,6 +40,7 @@ from prism.thanos.gauntlet_overlay import GauntletOverlay
 from prism.thanos.snap_detector import SnapDetector
 from prism.thanos.state import ThanosState
 from prism.thanos.human_target import HumanTargetWorker
+from prism.thanos.infinity_effect import InfinityEffect
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,9 @@ class PrismApp:
         self.thanos_overlay = GauntletOverlay()
         self.thanos_snap = SnapDetector(self.config.thanos)
         self.thanos_human = HumanTargetWorker(self.config.thanos)
+        self.thanos_effect = InfinityEffect(self.config.thanos)
+        self._clean_plate_frames: list[np.ndarray] = []
+        self._capturing_clean_plate = False
 
         self.effect: EffectType = self.config.default_effect
         self.mask_mode: MaskMode = self.config.default_mask_mode
@@ -254,12 +258,14 @@ class PrismApp:
                 self.frame_ctrl.dismiss()
                 self.thanos_auth.reset()
                 self.thanos_snap.reset()
+                self.thanos_effect.reset()
                 self._toast("THANOS MODE ON")
             else:
                 self.interpreter.reset()
                 self.state_machine.reset()
                 self.thanos_auth.reset()
                 self.thanos_snap.reset()
+                self.thanos_effect.reset()
                 self._toast("THANOS MODE OFF")
             return
         if self.thanos.active:
@@ -273,6 +279,11 @@ class PrismApp:
             if key_name == "space":
                 if not self.thanos.test_snap():
                     self._toast("SNAP TEST: EQUIPPED ONLY")
+                return
+            if key_name == "k":
+                self._clean_plate_frames = []
+                self._capturing_clean_plate = True
+                self._toast("CLEAN PLATE: collect 12 frames")
                 return
             return
         if key_name == "escape" or key_name == "x":
@@ -355,6 +366,7 @@ class PrismApp:
 
     def _step_pipeline(self, now: float, dt_s: float) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, HudSnapshot]:
         self.thanos.update()
+        thanos_debug = ""
         cam_frame = self.camera.get_latest()
         if cam_frame is None:
             err = self.camera.last_error or "Waiting for camera stream..."
@@ -403,6 +415,14 @@ class PrismApp:
             if self.thanos.active:
                 self.thanos_human.start()
                 self.thanos_human.submit(frame_bgr, cam_frame.timestamp_s)
+                if self._capturing_clean_plate:
+                    self._clean_plate_frames.append(frame_bgr.copy())
+                    if len(self._clean_plate_frames) >= 12:
+                        median = np.median(np.stack(self._clean_plate_frames, axis=0), axis=0)
+                        self.thanos_effect.clean_plate = np.clip(median, 0, 255).astype(np.uint8)
+                        self._clean_plate_frames = []
+                        self._capturing_clean_plate = False
+                        self._toast("CLEAN PLATE READY")
 
         tracking = self.hand_worker.get_latest()
         # Discard stale landmarks older than 0.6s so old hands don't yank the frame.
@@ -434,6 +454,9 @@ class PrismApp:
                 human = self.thanos_human.get_latest()
                 if human.reliable:
                     self.thanos.detect_snap()
+                    if human.mask is not None:
+                        self.thanos_effect.start(frame_bgr, human.mask, now)
+                        self.thanos.begin_dissolve()
                     self._toast("SNAP DETECTED")
                 else:
                     self.thanos.status_reason = human.status
@@ -441,6 +464,15 @@ class PrismApp:
                 f"d={snap_debug.distance:.2f} v={snap_debug.velocity:.2f} "
                 f"score={snap_debug.score:.2f} {snap_debug.phase.value}"
             )
+        if self.thanos.active and self.thanos_effect.phase != "IDLE":
+            effect_phase, _ = self.thanos_effect.update(now)
+            if effect_phase == "RESTORE" and self.thanos.state == ThanosState.DISSOLVING:
+                self.thanos.begin_restore()
+            if effect_phase == "COOLDOWN" and self.thanos.state in (
+                ThanosState.DISSOLVING,
+                ThanosState.RESTORING,
+            ):
+                self.thanos.enter_cooldown()
 
         # Only re-evaluate gesture state machine when a fresh tracking result arrives
         # or smoothly advance dwell timers if tracking is live.
@@ -598,6 +630,7 @@ class PrismApp:
             pygame.K_COMMA: ",",
             pygame.K_PERIOD: ".",
             pygame.K_t: "t",
+            pygame.K_k: "k",
         }
         held_map = {
             pygame.K_w: "w",
@@ -681,6 +714,8 @@ class PrismApp:
                 self._apply_continuous_keys(held, dt_s)
 
                 frame_bgr, hud_rgba, obj_mask, _ = self._step_pipeline(now, dt_s)
+                if self.thanos.active and self.thanos_effect.phase != "IDLE":
+                    frame_bgr = self.thanos_effect.render_cpu(frame_bgr, now)
                 renderer.render(
                     frame_bgr=frame_bgr,
                     hud_rgba=hud_rgba,
@@ -691,6 +726,15 @@ class PrismApp:
                     has_objects_enabled=self.yolo.is_enabled,
                     time_s=now - self._start_time,
                     intensity=self.intensity,
+                    dissolve_snapshot=self.thanos_effect.snapshot,
+                    dissolve_mask=self.thanos_effect.mask,
+                    dissolve_background=self.thanos_effect.background,
+                    dissolve_progress=(
+                        self.thanos_effect.progress
+                        if self.thanos.active
+                        and self.thanos_effect.phase in ("CHARGE", "DISSOLVE", "RESTORE")
+                        else None
+                    ),
                 )
                 pygame.display.flip()
                 clock.tick(60)

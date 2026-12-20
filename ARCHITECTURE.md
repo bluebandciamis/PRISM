@@ -188,6 +188,16 @@ output = mix(originalCameraPixel, effectPixel, a)
 The border is rendered separately so it can remain crisp even when the
 image inside is blurred.
 
+## THANOS MODE integration
+
+THANOS MODE is isolated under `prism/thanos/`. It uses the existing camera and
+hand worker, `CoordinateMapper`, HUD, ModernGL compositor, and CPU fallback.
+Its one gesture gate skips existing PRISM gesture dispatch while THANOS owns
+input. Segmentation and dissolve resources remain asynchronous or snapshot-based,
+and ESC resets active dissolve state.
+
+Input remains focused-window only: `T`, `Esc`, `Space`, and `K`.
+
 ### Effect implementations
 
 -   **Negative:** invert RGB values.
