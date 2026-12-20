@@ -39,6 +39,46 @@ void main() {
 }
 """
 
+DISSOLVE_FRAGMENT_SHADER = """
+#version 330 core
+uniform sampler2D u_live;
+uniform sampler2D u_snapshot;
+uniform sampler2D u_background;
+uniform sampler2D u_mask;
+uniform sampler2D u_hud;
+uniform float u_progress;
+uniform float u_time;
+uniform vec2 u_resolution;
+in vec2 v_uv;
+out vec4 f_color;
+
+float hash21(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+    vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
+    vec3 live = texture(u_live, uv).rgb;
+    vec3 snapshot = texture(u_snapshot, uv).rgb;
+    vec3 background = texture(u_background, uv).rgb;
+    float mask = texture(u_mask, uv).r;
+    float noise = hash21(floor(uv * u_resolution * 0.45) + u_time * 0.11);
+    noise += sin(uv.x * 31.0 + uv.y * 17.0 - u_time * 2.5) * 0.08;
+    float threshold = 0.08 + u_progress * 0.84;
+    float dissolved = step(noise, threshold);
+    float edge = exp(-pow((threshold - noise) * 18.0, 2.0));
+    vec3 gold = vec3(1.0, 0.78, 0.30);
+    vec3 stone = vec3(0.55, 0.25, 1.0);
+    vec3 color = mix(live, mix(background, snapshot, 1.0 - dissolved), mask);
+    color = mix(color, mix(gold, stone, 0.5 + 0.5 * sin(u_time * 4.0)), edge * mask * 0.75);
+    vec4 hud = texture(u_hud, uv);
+    color = mix(color, hud.rgb, hud.a);
+    f_color = vec4(color, 1.0);
+}
+"""
+
 COMPOSITE_FRAGMENT_SHADER = """
 #version 330 core
 

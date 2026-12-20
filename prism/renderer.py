@@ -13,6 +13,7 @@ from prism.frame import VirtualFrame
 from prism.shaders import (
     BLUR_FRAGMENT_SHADER,
     COMPOSITE_FRAGMENT_SHADER,
+    DISSOLVE_FRAGMENT_SHADER,
     FULLSCREEN_VERTEX_SHADER,
 )
 
@@ -49,12 +50,20 @@ class ModernGLRenderer:
             vertex_shader=FULLSCREEN_VERTEX_SHADER,
             fragment_shader=COMPOSITE_FRAGMENT_SHADER,
         )
+        self._dissolve_prog = self.ctx.program(
+            vertex_shader=FULLSCREEN_VERTEX_SHADER,
+            fragment_shader=DISSOLVE_FRAGMENT_SHADER,
+        )
         self._blur_vao = self.ctx.simple_vertex_array(self._blur_prog, self._vbo, "in_pos")
         self._comp_vao = self.ctx.simple_vertex_array(self._comp_prog, self._vbo, "in_pos")
+        self._dissolve_vao = self.ctx.simple_vertex_array(self._dissolve_prog, self._vbo, "in_pos")
 
         self._cam_tex = None
         self._hud_tex = None
         self._obj_tex = None
+        self._dissolve_snapshot_tex = None
+        self._dissolve_background_tex = None
+        self._dissolve_mask_tex = None
         self._blur_tex_a = None
         self._blur_tex_b = None
         self._fbo_a = None
@@ -86,6 +95,18 @@ class ModernGLRenderer:
         self._obj_tex.repeat_x = False
         self._obj_tex.repeat_y = False
 
+        self._dissolve_snapshot_tex = self.ctx.texture((self._tex_w, self._tex_h), 3)
+        self._dissolve_background_tex = self.ctx.texture((self._tex_w, self._tex_h), 3)
+        self._dissolve_mask_tex = self.ctx.texture((self._tex_w, self._tex_h), 1)
+        for texture in (
+            self._dissolve_snapshot_tex,
+            self._dissolve_background_tex,
+            self._dissolve_mask_tex,
+        ):
+            texture.filter = (self.ctx.LINEAR, self.ctx.LINEAR)
+            texture.repeat_x = False
+            texture.repeat_y = False
+
 
         # Quarter-res ping-pong textures for fast separable Gaussian blur (Frosted Glass).
         bw = max(1, self._tex_w // 4)
@@ -108,6 +129,9 @@ class ModernGLRenderer:
             self._obj_tex,
             self._hud_tex,
             self._cam_tex,
+            self._dissolve_snapshot_tex,
+            self._dissolve_background_tex,
+            self._dissolve_mask_tex,
         ):
             if obj is not None:
                 try:
@@ -121,6 +145,9 @@ class ModernGLRenderer:
         self._obj_tex = None
         self._hud_tex = None
         self._cam_tex = None
+        self._dissolve_snapshot_tex = None
+        self._dissolve_background_tex = None
+        self._dissolve_mask_tex = None
 
     def resize(self, width: int, height: int) -> None:
         self.width = max(1, int(width))
@@ -137,6 +164,10 @@ class ModernGLRenderer:
         has_objects_enabled: bool,
         time_s: float,
         intensity: float,
+        dissolve_snapshot: np.ndarray | None = None,
+        dissolve_mask: np.ndarray | None = None,
+        dissolve_background: np.ndarray | None = None,
+        dissolve_progress: float | None = None,
     ) -> None:
         """Upload textures, run optional blur pass, and composite to default framebuffer."""
         h, w = frame_bgr.shape[:2]
@@ -217,9 +248,44 @@ class ModernGLRenderer:
 
         self._comp_vao.render(mode=5)  # TRIANGLE_STRIP
 
+        if dissolve_progress is not None and dissolve_snapshot is not None and dissolve_mask is not None:
+            snapshot = cv2.resize(dissolve_snapshot, (w, h), interpolation=cv2.INTER_LINEAR)
+            snapshot_rgb = np.ascontiguousarray(snapshot[:, :, ::-1])
+            self._dissolve_snapshot_tex.write(snapshot_rgb.tobytes())
+            background = (
+                cv2.resize(dissolve_background, (w, h), interpolation=cv2.INTER_LINEAR)
+                if dissolve_background is not None
+                else snapshot
+            )
+            background_rgb = np.ascontiguousarray(background[:, :, ::-1])
+            self._dissolve_background_tex.write(background_rgb.tobytes())
+            mask = cv2.resize(dissolve_mask, (w, h), interpolation=cv2.INTER_LINEAR)
+            mask_u8 = np.clip(mask * 255.0, 0, 255).astype(np.uint8)
+            self._dissolve_mask_tex.write(np.ascontiguousarray(mask_u8).tobytes())
+
+            self.ctx.screen.use()
+            self.ctx.viewport = (0, 0, self.width, self.height)
+            self._cam_tex.use(location=0)
+            self._dissolve_snapshot_tex.use(location=1)
+            self._dissolve_background_tex.use(location=2)
+            self._dissolve_mask_tex.use(location=3)
+            self._hud_tex.use(location=4)
+            program = self._dissolve_prog
+            program["u_live"].value = 0
+            program["u_snapshot"].value = 1
+            program["u_background"].value = 2
+            program["u_mask"].value = 3
+            program["u_hud"].value = 4
+            program["u_progress"].value = float(dissolve_progress)
+            program["u_time"].value = float(time_s)
+            program["u_resolution"].value = (float(self.width), float(self.height))
+            self._dissolve_vao.render(mode=5)
+
     def close(self) -> None:
         self._release_textures()
         for obj in (
+            self._dissolve_vao,
+            self._dissolve_prog,
             self._comp_vao,
             self._blur_vao,
             self._comp_prog,
