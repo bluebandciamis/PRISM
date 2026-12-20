@@ -35,6 +35,8 @@ from prism.hud import HudSnapshot, hit_test_effect_picker, render_hud_rgba
 from prism.object_detection import DetectionResult, YoloDetectorAdapter, rasterize_object_mask
 from prism.renderer import ModernGLRenderer, OpenCvFallbackRenderer
 from prism.thanos.mode_controller import ThanosModeController
+from prism.thanos.hand_authentication import HandAuthenticator
+from prism.thanos.gauntlet_overlay import GauntletOverlay
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +144,8 @@ class PrismApp:
         self.frame_ctrl = FrameController(self.config.frame)
         self.yolo = YoloDetectorAdapter(self.config.yolo)
         self.thanos = ThanosModeController(self.config.thanos)
+        self.thanos_auth = HandAuthenticator(self.config.thanos)
+        self.thanos_overlay = GauntletOverlay()
 
         self.effect: EffectType = self.config.default_effect
         self.mask_mode: MaskMode = self.config.default_mask_mode
@@ -243,10 +247,12 @@ class PrismApp:
                 self.interpreter.reset()
                 self.state_machine.reset()
                 self.frame_ctrl.dismiss()
+                self.thanos_auth.reset()
                 self._toast("THANOS MODE ON")
             else:
                 self.interpreter.reset()
                 self.state_machine.reset()
+                self.thanos_auth.reset()
                 self._toast("THANOS MODE OFF")
             return
         if self.thanos.active:
@@ -254,6 +260,7 @@ class PrismApp:
                 self.thanos.disable()
                 self.interpreter.reset()
                 self.state_machine.reset()
+                self.thanos_auth.reset()
                 self._toast("THANOS MODE OFF")
                 return
             if key_name == "space":
@@ -391,6 +398,20 @@ class PrismApp:
         if tracking.timestamp_s > 0.0 and (now - tracking.timestamp_s) > 0.6:
             tracking = HandTrackingResult(hands=(), timestamp_s=tracking.timestamp_s, inference_ms=tracking.inference_ms)
 
+        thanos_hand = None
+        thanos_reason = "THANOS MODE OFF"
+        if self.thanos.active:
+            thanos_hand, thanos_reason = self.thanos_auth.update(
+                tracking.hands,
+                tracking.timestamp_s if tracking.timestamp_s > 0.0 else now,
+                mirrored=self.camera.mirror,
+            )
+            if self.thanos_auth.valid:
+                self.thanos.hand_validated()
+            elif thanos_hand is None:
+                self.thanos.tracking_lost()
+            self.thanos.status_reason = thanos_reason
+
         # Only re-evaluate gesture state machine when a fresh tracking result arrives
         # or smoothly advance dwell timers if tracking is live.
         if self.thanos.active:
@@ -443,8 +464,20 @@ class PrismApp:
             paused=self.paused,
             hand_backend_status=self.hand_adapter.status_message,
             toast_text=self._active_toast(now),
+            thanos_state=self.thanos.state.value,
+            thanos_status=self.thanos.status_reason,
         )
         hud_rgba = render_hud_rgba(w, h, snap)
+        if self.thanos.active:
+            mapper = CoordinateMapper(w, h, mirror=self.camera.mirror)
+            fade = 1.0 if thanos_hand is not None and self.thanos_auth.valid else 0.0
+            hud_rgba = self.thanos_overlay.render(
+                hud_rgba,
+                thanos_hand,
+                mapper,
+                now - self._start_time,
+                fade=fade,
+            )
         return frame_bgr, hud_rgba, obj_mask, snap
 
     def _apply_interaction(self, interaction: InteractionOutput, w: int, h: int, dt_s: float) -> None:

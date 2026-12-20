@@ -10,4 +10,4 @@ Stage 0 baseline: 20 existing tests pass in the PRISM virtual environment.
 - Coordinates: reuse `CoordinateMapper`.
 - HUD: extend `HudSnapshot` and `render_hud_rgba()`.
 - Segmentation: add an independent MediaPipe worker in Stage 4.
-- Status: Stage 1 complete; Stage 2 onward pending implementation.
+- Status: Stage 1 complete; Stage 2 complete; Stage 3 in progress.

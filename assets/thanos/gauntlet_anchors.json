@@ -1,0 +1,51 @@
+{
+  "image_width": 360,
+  "image_height": 520,
+  "wrist": [
+    180,
+    430
+  ],
+  "index_mcp": [
+    142,
+    210
+  ],
+  "middle_mcp": [
+    162,
+    110
+  ],
+  "ring_mcp": [
+    210,
+    110
+  ],
+  "pinky_mcp": [
+    228,
+    210
+  ],
+  "stone_centers": {
+    "Space": [
+      145,
+      305
+    ],
+    "Mind": [
+      180,
+      305
+    ],
+    "Reality": [
+      215,
+      305
+    ],
+    "Power": [
+      145,
+      345
+    ],
+    "Time": [
+      180,
+      345
+    ],
+    "Soul": [
+      215,
+      345
+    ]
+  },
+  "placeholder": true
+}

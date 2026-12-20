@@ -1,2 +1,4 @@
 - Stage 1: THANOS gesture ownership gates existing gesture dispatch in `_step_pipeline()` and resets normal interpreter/state on entry and exit.
 - Stage 1: ESC in active THANOS states disables THANOS and restores normal camera behavior; ESC disabled retains prior app exit behavior.
+- Stage 2: Gauntlet placement uses `CoordinateMapper` and is intentionally 2D homography/affine warping, not 3D articulation.
+- Stage 2: The real gauntlet asset is absent, so placeholder overlay metadata is generated now.
