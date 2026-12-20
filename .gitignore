@@ -1,0 +1,11 @@
+.venv/
+.venv-prism/
+__pycache__/
+*.pyc
+.pytest_cache/
+models/*.task
+models/*.pt
+*.pt
+*.onnx
+.DS_Store
+Thumbs.db
