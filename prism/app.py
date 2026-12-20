@@ -39,6 +39,7 @@ from prism.thanos.hand_authentication import HandAuthenticator
 from prism.thanos.gauntlet_overlay import GauntletOverlay
 from prism.thanos.snap_detector import SnapDetector
 from prism.thanos.state import ThanosState
+from prism.thanos.human_target import HumanTargetWorker
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,7 @@ class PrismApp:
         self.thanos_auth = HandAuthenticator(self.config.thanos)
         self.thanos_overlay = GauntletOverlay()
         self.thanos_snap = SnapDetector(self.config.thanos)
+        self.thanos_human = HumanTargetWorker(self.config.thanos)
 
         self.effect: EffectType = self.config.default_effect
         self.mask_mode: MaskMode = self.config.default_mask_mode
@@ -398,6 +400,9 @@ class PrismApp:
             self.hand_worker.submit(frame_bgr, cam_frame.timestamp_s)
             if self.yolo.is_enabled:
                 self.yolo.submit_frame(frame_bgr, cam_frame.timestamp_s)
+            if self.thanos.active:
+                self.thanos_human.start()
+                self.thanos_human.submit(frame_bgr, cam_frame.timestamp_s)
 
         tracking = self.hand_worker.get_latest()
         # Discard stale landmarks older than 0.6s so old hands don't yank the frame.
@@ -426,8 +431,12 @@ class PrismApp:
                 and self.thanos_auth.valid,
             )
             if snap_fired:
-                self.thanos.detect_snap()
-                self._toast("SNAP DETECTED")
+                human = self.thanos_human.get_latest()
+                if human.reliable:
+                    self.thanos.detect_snap()
+                    self._toast("SNAP DETECTED")
+                else:
+                    self.thanos.status_reason = human.status
             thanos_debug = (
                 f"d={snap_debug.distance:.2f} v={snap_debug.velocity:.2f} "
                 f"score={snap_debug.score:.2f} {snap_debug.phase.value}"
@@ -748,5 +757,6 @@ class PrismApp:
     def shutdown(self) -> None:
         """Safely release camera, MediaPipe worker, and YOLO worker."""
         self.yolo.close()
+        self.thanos_human.close()
         self.hand_worker.close()
         self.camera.stop()

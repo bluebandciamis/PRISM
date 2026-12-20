@@ -3,3 +3,5 @@
 - Stage 2: Gauntlet placement uses `CoordinateMapper` and is intentionally 2D homography/affine warping, not 3D articulation.
 - Stage 2: The real gauntlet asset is absent, so placeholder overlay metadata is generated now.
 - Stage 3: Snap detection uses normalized thumb-to-middle-tip distance and real timestamp intervals.
+- Stage 4: The official MediaPipe selfie segmenter was downloaded once to `models/selfie_segmenter.tflite`; URL `https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite`; SHA-256 `191AC9529AE506EE0BEEFA6B2C945A172DAB9D07D1E802A290A4E4038226658B`.
+- Stage 4: Ultralytics was not installed, so segmentation uses MediaPipe and no bounding-box fallback is invented.
