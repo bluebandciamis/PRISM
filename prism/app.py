@@ -34,6 +34,7 @@ from prism.hand_tracking import HandTrackerAdapter, HandTrackingResult
 from prism.hud import HudSnapshot, hit_test_effect_picker, render_hud_rgba
 from prism.object_detection import DetectionResult, YoloDetectorAdapter, rasterize_object_mask
 from prism.renderer import ModernGLRenderer, OpenCvFallbackRenderer
+from prism.thanos.mode_controller import ThanosModeController
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,7 @@ class PrismApp:
             gesture=base_cfg.gesture,
             frame=base_cfg.frame,
             yolo=base_cfg.yolo,
+            thanos=base_cfg.thanos,
             default_effect=base_cfg.default_effect,
             default_intensity=base_cfg.default_intensity,
             default_mask_mode=base_cfg.default_mask_mode,
@@ -139,6 +141,7 @@ class PrismApp:
         self.state_machine = InteractionStateMachine(self.config.gesture)
         self.frame_ctrl = FrameController(self.config.frame)
         self.yolo = YoloDetectorAdapter(self.config.yolo)
+        self.thanos = ThanosModeController(self.config.thanos)
 
         self.effect: EffectType = self.config.default_effect
         self.mask_mode: MaskMode = self.config.default_mask_mode
@@ -234,6 +237,30 @@ class PrismApp:
 
     def _handle_action_key(self, key_name: str) -> None:
         """Unified single-press keyboard action handler shared by Pygame & OpenCV."""
+        if key_name == "t":
+            self.thanos.toggle()
+            if self.thanos.active:
+                self.interpreter.reset()
+                self.state_machine.reset()
+                self.frame_ctrl.dismiss()
+                self._toast("THANOS MODE ON")
+            else:
+                self.interpreter.reset()
+                self.state_machine.reset()
+                self._toast("THANOS MODE OFF")
+            return
+        if self.thanos.active:
+            if key_name == "escape":
+                self.thanos.disable()
+                self.interpreter.reset()
+                self.state_machine.reset()
+                self._toast("THANOS MODE OFF")
+                return
+            if key_name == "space":
+                if not self.thanos.test_snap():
+                    self._toast("SNAP TEST: EQUIPPED ONLY")
+                return
+            return
         if key_name == "escape" or key_name == "x":
             self._running = False
         elif key_name == "space":
@@ -278,6 +305,8 @@ class PrismApp:
     def _apply_continuous_keys(self, held: set[str], dt_s: float) -> None:
         if not held:
             return
+        if self.thanos.active:
+            return
         if not self.frame_ctrl.frame.is_visible and any(
             k in held for k in ("w", "a", "s", "d", "up", "down", "left", "right", "q", "e", "=", "+")
         ):
@@ -311,6 +340,7 @@ class PrismApp:
         return canvas
 
     def _step_pipeline(self, now: float, dt_s: float) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, HudSnapshot]:
+        self.thanos.update()
         cam_frame = self.camera.get_latest()
         if cam_frame is None:
             err = self.camera.last_error or "Waiting for camera stream..."
@@ -341,6 +371,8 @@ class PrismApp:
                 paused=self.paused,
                 hand_backend_status=self.hand_adapter.status_message,
                 toast_text=self._active_toast(now),
+                thanos_state=self.thanos.state.value,
+                thanos_status=self.thanos.status_reason,
             )
             return frame_bgr, hud_rgba, None, snap
 
@@ -361,8 +393,11 @@ class PrismApp:
 
         # Only re-evaluate gesture state machine when a fresh tracking result arrives
         # or smoothly advance dwell timers if tracking is live.
-        analysis = self.interpreter.interpret(tracking.hands) if not self.paused else GestureFrameAnalysis((), None, False, False, False, None)
-        if not self.paused:
+        if self.thanos.active:
+            analysis = GestureFrameAnalysis((), None, False, False, False, None)
+        else:
+            analysis = self.interpreter.interpret(tracking.hands) if not self.paused else GestureFrameAnalysis((), None, False, False, False, None)
+        if not self.paused and not self.thanos.active:
             interaction = self.state_machine.update(analysis, dt_s)
             self._apply_interaction(interaction, w, h, dt_s)
         else:
@@ -499,6 +534,7 @@ class PrismApp:
             pygame.K_r: "r",
             pygame.K_COMMA: ",",
             pygame.K_PERIOD: ".",
+            pygame.K_t: "t",
         }
         held_map = {
             pygame.K_w: "w",
@@ -538,6 +574,8 @@ class PrismApp:
                         if action:
                             self._handle_action_key(action)
                     elif event.type == pygame.MOUSEBUTTONDOWN:
+                        if self.thanos.active:
+                            continue
                         mx, my = event.pos
                         nx, ny = mx / max(self._window_w, 1), my / max(self._window_h, 1)
                         if event.button == 1:
@@ -632,7 +670,7 @@ class PrismApp:
 
                 key = cv2.waitKey(1) & 0xFF
                 if key == 27:
-                    self._running = False
+                    self._handle_action_key("escape")
                 elif key == 32:
                     self._handle_action_key("space")
                 elif key in (8, 127):

@@ -146,6 +146,36 @@ class YoloConfig:
 
 
 @dataclass(frozen=True)
+class ThanosConfig:
+    """Tunable thresholds for isolated THANOS MODE."""
+
+    arming_s: float = 0.35
+    validation_s: float = 0.80
+    stability_ratio: float = 0.025
+    min_detection_confidence: float = 0.55
+    palm_cross_sign: float = 1.0
+    tracking_loss_s: float = 0.45
+    overlay_smoothing_alpha: float = 0.35
+    contact_enter: float = 0.42
+    contact_exit: float = 0.50
+    min_contact_ms: float = 90.0
+    max_contact_ms: float = 650.0
+    release_window_ms: float = 180.0
+    release_velocity_threshold: float = 1.8
+    snap_confidence_threshold: float = 0.72
+    cooldown_s: float = 2.5
+    segment_interval_s: float = 0.12
+    segment_threshold: float = 0.55
+    segment_area_min_ratio: float = 0.015
+    segment_area_max_ratio: float = 0.75
+    segment_stability_s: float = 0.25
+    dissolve_duration_s: float = 1.35
+    charge_duration_s: float = 0.35
+    dissolve_particles: int = 3000
+    restore_duration_s: float = 0.25
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """Top-level PRISM prototype configuration."""
 
@@ -156,6 +186,7 @@ class AppConfig:
     gesture: GestureConfig = GestureConfig()
     frame: FrameConfig = FrameConfig()
     yolo: YoloConfig = YoloConfig()
+    thanos: ThanosConfig = ThanosConfig()
     default_effect: EffectType = EffectType.CYBER_GLITCH
     default_intensity: float = 0.90
     default_mask_mode: MaskMode = MaskMode.INSIDE

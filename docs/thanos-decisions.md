@@ -1,0 +1,2 @@
+- Stage 1: THANOS gesture ownership gates existing gesture dispatch in `_step_pipeline()` and resets normal interpreter/state on entry and exit.
+- Stage 1: ESC in active THANOS states disables THANOS and restores normal camera behavior; ESC disabled retains prior app exit behavior.

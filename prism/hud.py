@@ -45,6 +45,8 @@ class HudSnapshot:
     paused: bool
     hand_backend_status: str
     toast_text: str = ""
+    thanos_state: str = "DISABLED"
+    thanos_status: str = "THANOS MODE OFF"
 
 
 def _draw_rounded_pill(
@@ -182,6 +184,8 @@ def render_hud_rgba(width: int, height: int, snap: HudSnapshot) -> np.ndarray:
 
     # 5. Top-center interaction status pill + dwell progress bar.
     hint = "PAUSED" if snap.paused else snap.interaction.status_hint
+    if snap.thanos_state != "DISABLED":
+        hint = f"THANOS {snap.thanos_state}  |  {snap.thanos_status}"
     if snap.hand_backend_status != "OK":
         hint = f"HANDS UNAVAILABLE ({snap.hand_backend_status[:34]})"
     pill_w = max(250, min(560, len(hint) * 8 + 38))

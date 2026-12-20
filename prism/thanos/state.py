@@ -1,0 +1,14 @@
+"""Explicit THANOS MODE states."""
+
+from enum import Enum
+
+
+class ThanosState(str, Enum):
+    DISABLED = "DISABLED"
+    ARMING = "ARMING"
+    HAND_VALIDATION = "HAND_VALIDATION"
+    EQUIPPED = "EQUIPPED"
+    SNAP_DETECTED = "SNAP_DETECTED"
+    DISSOLVING = "DISSOLVING"
+    COOLDOWN = "COOLDOWN"
+    RESTORING = "RESTORING"
