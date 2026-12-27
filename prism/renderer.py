@@ -10,6 +10,8 @@ import numpy as np
 from prism.config import EFFECT_COLORS_RGB, EffectType, MaskMode
 from prism.effects_cpu import composite_effect_cpu
 from prism.frame import VirtualFrame
+from prism.thanos.gauntlet_renderer_gl import GauntletRendererGL
+from prism.thanos.hand_pose import HandPose3D
 from prism.shaders import (
     BLUR_FRAGMENT_SHADER,
     COMPOSITE_FRAGMENT_SHADER,
@@ -72,6 +74,11 @@ class ModernGLRenderer:
         self._tex_h = 0
 
         self._allocate_textures(self.width, self.height)
+        self._gauntlet_gl = GauntletRendererGL(self.ctx)
+
+    @property
+    def has_3d_gauntlet(self) -> bool:
+        return self._gauntlet_gl.is_available
 
     def _allocate_textures(self, w: int, h: int) -> None:
         if w == self._tex_w and h == self._tex_h and self._cam_tex is not None:
@@ -168,6 +175,9 @@ class ModernGLRenderer:
         dissolve_mask: np.ndarray | None = None,
         dissolve_background: np.ndarray | None = None,
         dissolve_progress: float | None = None,
+        thanos_pose: HandPose3D | None = None,
+        thanos_opacity: float = 0.0,
+        thanos_charge: float = 0.0,
     ) -> None:
         """Upload textures, run optional blur pass, and composite to default framebuffer."""
         h, w = frame_bgr.shape[:2]
@@ -281,7 +291,28 @@ class ModernGLRenderer:
             program["u_resolution"].value = (float(self.width), float(self.height))
             self._dissolve_vao.render(mode=5)
 
+        if thanos_pose is not None and thanos_opacity > 0.01 and self._gauntlet_gl.is_available:
+            self._gauntlet_gl.render_overlay(
+                pose=thanos_pose,
+                width=self.width,
+                height=self.height,
+                time_s=time_s,
+                opacity=thanos_opacity,
+                charge=thanos_charge,
+            )
+
+    def read_bgr(self) -> np.ndarray:
+        """Read the current default framebuffer as a top-down BGR uint8 image.
+
+        Call only for explicit user-initiated snapshot exports.
+        """
+        raw = self.ctx.screen.read(components=3, alignment=1)
+        rgb = np.frombuffer(raw, dtype=np.uint8).reshape((self.height, self.width, 3))
+        # Flip vertically from OpenGL bottom-left origin and convert RGB -> BGR.
+        return np.ascontiguousarray(rgb[::-1, :, ::-1])
+
     def close(self) -> None:
+        self._gauntlet_gl.close()
         self._release_textures()
         for obj in (
             self._dissolve_vao,

@@ -68,3 +68,24 @@ def test_frame_controller_manual_controls_clamp():
     assert ctrl.frame.width <= ctrl.config.max_width
     ctrl.scale(0.001, 16.0 / 9.0)
     assert ctrl.frame.width >= ctrl.config.min_width
+
+
+def test_frame_controller_aspect_ratio_presets():
+    ctrl = FrameController()
+    preview_aspect = 16.0 / 9.0
+    ctrl.show_default(preview_aspect)
+    w_before = ctrl.frame.width
+    ctrl.set_aspect_ratio(1.0, preview_aspect)
+    assert math.isclose(ctrl.frame.width, w_before, abs_tol=1e-6)
+    expected_h = min(ctrl.config.max_height, w_before * preview_aspect)
+    assert math.isclose(ctrl.frame.height, expected_h, abs_tol=1e-5)
+
+    # New default frame honors active aspect ratio until reset.
+    ctrl.dismiss()
+    ctrl.set_aspect_ratio(4.0 / 3.0, preview_aspect)
+    ctrl.show_default(preview_aspect)
+    expected_43_h = (ctrl.frame.width * preview_aspect) / (4.0 / 3.0)
+    assert math.isclose(ctrl.frame.height, expected_43_h, abs_tol=1e-5)
+
+    ctrl.reset()
+    assert math.isclose(ctrl.frame_aspect_ratio, ctrl.config.default_aspect_ratio, abs_tol=1e-6)

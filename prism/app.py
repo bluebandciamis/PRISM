@@ -7,6 +7,8 @@ import math
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -14,6 +16,7 @@ import numpy as np
 from prism.camera import CameraEngine
 from prism.config import (
     EFFECT_LABELS,
+    FRAME_ASPECT_PRESETS,
     MASK_MODE_ORDER,
     AppConfig,
     CameraConfig,
@@ -36,6 +39,7 @@ from prism.object_detection import DetectionResult, YoloDetectorAdapter, rasteri
 from prism.renderer import ModernGLRenderer, OpenCvFallbackRenderer
 from prism.thanos.mode_controller import ThanosModeController
 from prism.thanos.hand_authentication import HandAuthenticator
+from prism.thanos.hand_pose import HandPose3D, HandPoseSmoother, estimate_hand_pose_3d
 from prism.thanos.gauntlet_overlay import GauntletOverlay
 from prism.thanos.snap_detector import SnapDetector
 from prism.thanos.state import ThanosState
@@ -43,6 +47,18 @@ from prism.thanos.human_target import HumanTargetWorker
 from prism.thanos.infinity_effect import InfinityEffect
 
 logger = logging.getLogger(__name__)
+
+
+def save_snapshot_bgr(image_bgr: np.ndarray, output_dir: Path | str = "captures") -> Path:
+    """Explicitly save a composited BGR frame as a timestamped PNG file."""
+    target_dir = Path(output_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    out_path = target_dir / f"prism_{stamp}.png"
+    ok = cv2.imwrite(str(out_path), image_bgr)
+    if not ok:
+        raise OSError(f"Failed to write snapshot to {out_path}")
+    return out_path
 
 
 @dataclass
@@ -149,7 +165,12 @@ class PrismApp:
         self.yolo = YoloDetectorAdapter(self.config.yolo)
         self.thanos = ThanosModeController(self.config.thanos)
         self.thanos_auth = HandAuthenticator(self.config.thanos)
+        self.thanos_pose_smoother = HandPoseSmoother(self.config.thanos.overlay_smoothing_alpha)
         self.thanos_overlay = GauntletOverlay()
+        self._thanos_pose: HandPose3D | None = None
+        self._thanos_opacity: float = 0.0
+        self._thanos_charge: float = 0.0
+        self._use_3d_gauntlet: bool = False
         self.thanos_snap = SnapDetector(self.config.thanos)
         self.thanos_human = HumanTargetWorker(self.config.thanos)
         self.thanos_effect = InfinityEffect(self.config.thanos)
@@ -161,8 +182,11 @@ class PrismApp:
         self.intensity: float = self.config.default_intensity
         self.show_hud: bool = self.config.show_hud
         self.show_landmarks: bool = self.config.show_landmarks
+        self.show_guide: bool = False
         self.paused: bool = False
         self.class_filter: str | None = None
+        self._aspect_preset_idx: int = 0
+        self._snapshot_requested: bool = False
 
         self._toast_text = ""
         self._toast_until = 0.0
@@ -237,6 +261,21 @@ class PrismApp:
             self.state_machine.force_idle()
             self._toast("FRAME DISMISSED")
 
+    def _cycle_aspect_ratio(self) -> None:
+        self._aspect_preset_idx = (self._aspect_preset_idx + 1) % len(FRAME_ASPECT_PRESETS)
+        label, ratio = FRAME_ASPECT_PRESETS[self._aspect_preset_idx]
+        self.frame_ctrl.set_aspect_ratio(ratio, self._aspect())
+        self._toast(f"RATIO: {label}")
+
+    def _capture_snapshot(self, image_bgr: np.ndarray) -> None:
+        try:
+            out_path = save_snapshot_bgr(image_bgr)
+            logger.info("Saved snapshot to %s", out_path)
+            self._toast(f"SAVED: {out_path.name}", duration_s=2.4)
+        except OSError as exc:
+            logger.warning("Snapshot export failed: %s", exc)
+            self._toast("SNAPSHOT FAILED", duration_s=2.4)
+
     def _reset_all(self) -> None:
         self.frame_ctrl.reset()
         self.interpreter.reset()
@@ -246,6 +285,8 @@ class PrismApp:
         self.intensity = self.config.default_intensity
         self.class_filter = None
         self.paused = False
+        self.show_guide = False
+        self._aspect_preset_idx = 0
         self._toast("RESET COMPLETE")
 
     def _handle_action_key(self, key_name: str) -> None:
@@ -257,6 +298,10 @@ class PrismApp:
                 self.state_machine.reset()
                 self.frame_ctrl.dismiss()
                 self.thanos_auth.reset()
+                self.thanos_pose_smoother.reset()
+                self._thanos_pose = None
+                self._thanos_opacity = 0.0
+                self._thanos_charge = 0.0
                 self.thanos_snap.reset()
                 self.thanos_effect.reset()
                 self._toast("THANOS MODE ON")
@@ -264,6 +309,10 @@ class PrismApp:
                 self.interpreter.reset()
                 self.state_machine.reset()
                 self.thanos_auth.reset()
+                self.thanos_pose_smoother.reset()
+                self._thanos_pose = None
+                self._thanos_opacity = 0.0
+                self._thanos_charge = 0.0
                 self.thanos_snap.reset()
                 self.thanos_effect.reset()
                 self._toast("THANOS MODE OFF")
@@ -274,6 +323,10 @@ class PrismApp:
                 self.interpreter.reset()
                 self.state_machine.reset()
                 self.thanos_auth.reset()
+                self.thanos_pose_smoother.reset()
+                self._thanos_pose = None
+                self._thanos_opacity = 0.0
+                self._thanos_charge = 0.0
                 self._toast("THANOS MODE OFF")
                 return
             if key_name == "space":
@@ -302,6 +355,13 @@ class PrismApp:
             self._cycle_effect(1)
         elif key_name == "m":
             self._cycle_mask_mode()
+        elif key_name == "v":
+            self._cycle_aspect_ratio()
+        elif key_name in ("g", "/"):
+            self.show_guide = not self.show_guide
+            self._toast(f"GUIDE: {'ON' if self.show_guide else 'OFF'}")
+        elif key_name in ("enter", "f12"):
+            self._snapshot_requested = True
         elif key_name == "l":
             self.show_landmarks = not self.show_landmarks
             self._toast(f"LANDMARKS: {'ON' if self.show_landmarks else 'OFF'}")
@@ -358,10 +418,21 @@ class PrismApp:
 
     def _make_error_frame(self, width: int, height: int, message: str) -> np.ndarray:
         canvas = np.zeros((height, width, 3), dtype=np.uint8)
-        canvas[:] = (18, 12, 10)
-        cv2.putText(canvas, "PRISM // CAMERA UNAVAILABLE", (60, height // 2 - 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 110, 140), 2, cv2.LINE_AA)
-        cv2.putText(canvas, message[:78], (60, height // 2 + 12), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (230, 235, 245), 1, cv2.LINE_AA)
-        cv2.putText(canvas, "Press ESC to exit  |  Restart with --demo to test shaders without webcam", (60, height // 2 + 56), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (160, 200, 225), 1, cv2.LINE_AA)
+        # Subtle dark slate radial-like gradient backdrop.
+        canvas[:] = (16, 12, 10)
+        card_w = min(width - 64, 640)
+        card_h = 190
+        x1 = (width - card_w) // 2
+        y1 = (height - card_h) // 2
+        x2 = x1 + card_w
+        y2 = y1 + card_h
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), (28, 20, 18), thickness=-1)
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), (110, 92, 235), thickness=1, lineType=cv2.LINE_AA)
+        cv2.rectangle(canvas, (x1, y1), (x1 + 5, y2), (110, 92, 255), thickness=-1)
+        cv2.putText(canvas, "PRISM  //  CAMERA UNAVAILABLE", (x1 + 28, y1 + 52), cv2.FONT_HERSHEY_SIMPLEX, 0.78, (130, 118, 255), 2, cv2.LINE_AA)
+        cv2.line(canvas, (x1 + 28, y1 + 68), (x2 - 28, y1 + 68), (75, 65, 95), 1, cv2.LINE_AA)
+        cv2.putText(canvas, message[:66], (x1 + 28, y1 + 106), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (230, 236, 245), 1, cv2.LINE_AA)
+        cv2.putText(canvas, "ESC  Exit    |    Run with --demo to preview shaders without a webcam", (x1 + 28, y1 + 150), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (165, 198, 224), 1, cv2.LINE_AA)
         return canvas
 
     def _step_pipeline(self, now: float, dt_s: float) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, HudSnapshot]:
@@ -400,6 +471,8 @@ class PrismApp:
                 thanos_state=self.thanos.state.value,
                 thanos_status=self.thanos.status_reason,
                 thanos_debug=thanos_debug,
+                aspect_label=FRAME_ASPECT_PRESETS[self._aspect_preset_idx][0],
+                show_guide=self.show_guide,
             )
             return frame_bgr, hud_rgba, None, snap
 
@@ -432,6 +505,7 @@ class PrismApp:
         thanos_hand = None
         thanos_reason = "THANOS MODE OFF"
         thanos_debug = ""
+        self._thanos_charge = 0.0
         if self.thanos.active:
             thanos_hand, thanos_reason = self.thanos_auth.update(
                 tracking.hands,
@@ -444,6 +518,25 @@ class PrismApp:
                 self.thanos.tracking_lost()
             self.thanos.status_reason = thanos_reason
 
+            raw_pose = (
+                estimate_hand_pose_3d(thanos_hand, aspect=float(w) / max(float(h), 1.0), scale_multiplier=1.08)
+                if thanos_hand is not None
+                else None
+            )
+            self._thanos_pose = self.thanos_pose_smoother.update(raw_pose, scale_multiplier=1.08)
+            target_opacity = 1.0 if (thanos_hand is not None and self.thanos_auth.valid) else (0.45 if thanos_hand is not None else 0.0)
+            fade_rate = min(1.0, dt_s * 8.0)
+            self._thanos_opacity += (target_opacity - self._thanos_opacity) * fade_rate
+            if self.thanos_effect.phase == "CHARGE":
+                self._thanos_charge = 1.0
+            elif self.thanos_effect.phase == "DISSOLVE":
+                self._thanos_charge = max(0.0, 1.0 - self.thanos_effect.progress)
+        else:
+            self._thanos_pose = None
+            self._thanos_opacity = 0.0
+            self.thanos_pose_smoother.reset()
+
+        if self.thanos.active:
             snap_fired, snap_debug = self.thanos_snap.update(
                 thanos_hand,
                 tracking.timestamp_s if tracking.timestamp_s > 0.0 else now,
@@ -528,9 +621,12 @@ class PrismApp:
             toast_text=self._active_toast(now),
             thanos_state=self.thanos.state.value,
             thanos_status=self.thanos.status_reason,
+            thanos_debug=thanos_debug,
+            aspect_label=FRAME_ASPECT_PRESETS[self._aspect_preset_idx][0],
+            show_guide=self.show_guide,
         )
         hud_rgba = render_hud_rgba(w, h, snap)
-        if self.thanos.active:
+        if self.thanos.active and not self._use_3d_gauntlet:
             mapper = CoordinateMapper(w, h, mirror=self.camera.mirror)
             fade = 1.0 if thanos_hand is not None and self.thanos_auth.valid else 0.0
             hud_rgba = self.thanos_overlay.render(
@@ -598,7 +694,8 @@ class PrismApp:
         pygame.display.set_mode((self._window_w, self._window_h), flags)
 
         renderer = ModernGLRenderer(self._window_w, self._window_h)
-        logger.info("Using renderer: %s", renderer.name)
+        self._use_3d_gauntlet = renderer.has_3d_gauntlet
+        logger.info("Using renderer: %s (3D gauntlet=%s)", renderer.name, self._use_3d_gauntlet)
         clock = pygame.time.Clock()
         rendered_frames = 0
 
@@ -620,6 +717,12 @@ class PrismApp:
             pygame.K_LEFTBRACKET: "[",
             pygame.K_RIGHTBRACKET: "]",
             pygame.K_m: "m",
+            pygame.K_v: "v",
+            pygame.K_g: "g",
+            pygame.K_SLASH: "/",
+            pygame.K_RETURN: "enter",
+            pygame.K_KP_ENTER: "enter",
+            pygame.K_F12: "f12",
             pygame.K_l: "l",
             pygame.K_h: "h",
             pygame.K_f: "f",
@@ -714,8 +817,6 @@ class PrismApp:
                 self._apply_continuous_keys(held, dt_s)
 
                 frame_bgr, hud_rgba, obj_mask, _ = self._step_pipeline(now, dt_s)
-                if self.thanos.active and self.thanos_effect.phase != "IDLE":
-                    frame_bgr = self.thanos_effect.render_cpu(frame_bgr, now)
                 renderer.render(
                     frame_bgr=frame_bgr,
                     hud_rgba=hud_rgba,
@@ -735,7 +836,13 @@ class PrismApp:
                         and self.thanos_effect.phase in ("CHARGE", "DISSOLVE", "RESTORE")
                         else None
                     ),
+                    thanos_pose=self._thanos_pose if self.thanos.active else None,
+                    thanos_opacity=self._thanos_opacity if self.thanos.active else 0.0,
+                    thanos_charge=self._thanos_charge if self.thanos.active else 0.0,
                 )
+                if self._snapshot_requested:
+                    self._snapshot_requested = False
+                    self._capture_snapshot(renderer.read_bgr())
                 pygame.display.flip()
                 clock.tick(60)
                 rendered_frames += 1
@@ -748,6 +855,7 @@ class PrismApp:
 
     def _run_opencv_fallback(self) -> int:
         renderer = OpenCvFallbackRenderer()
+        self._use_3d_gauntlet = False
         logger.info("Using renderer: %s", renderer.name)
         cv2.namedWindow(self.config.window_title, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.config.window_title, self._window_w, self._window_h)
@@ -762,6 +870,8 @@ class PrismApp:
                 self._fps_ema = inst_fps if self._fps_ema == 0.0 else (0.90 * self._fps_ema + 0.10 * inst_fps)
 
                 frame_bgr, hud_rgba, obj_mask, _ = self._step_pipeline(now, dt_s)
+                if self.thanos.active and self.thanos_effect.phase != "IDLE":
+                    frame_bgr = self.thanos_effect.render_cpu(frame_bgr, now)
                 out_bgr = renderer.render_bgr(
                     frame_bgr=frame_bgr,
                     hud_rgba=hud_rgba,
@@ -773,6 +883,9 @@ class PrismApp:
                     time_s=now - self._start_time,
                     intensity=self.intensity,
                 )
+                if self._snapshot_requested:
+                    self._snapshot_requested = False
+                    self._capture_snapshot(out_bgr)
                 cv2.imshow(self.config.window_title, out_bgr)
 
                 key = cv2.waitKey(1) & 0xFF
@@ -780,6 +893,8 @@ class PrismApp:
                     self._handle_action_key("escape")
                 elif key == 32:
                     self._handle_action_key("space")
+                elif key in (10, 13):
+                    self._handle_action_key("enter")
                 elif key in (8, 127):
                     self._handle_action_key("backspace")
                 elif 0 < key < 128:

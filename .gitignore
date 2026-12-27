@@ -9,3 +9,4 @@ models/*.pt
 *.onnx
 .DS_Store
 Thumbs.db
+captures/
