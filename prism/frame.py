@@ -130,11 +130,16 @@ def frame_from_two_points(
     )
 
 
-def default_center_frame(aspect_ratio: float, config: FrameConfig) -> VirtualFrame:
+def default_center_frame(
+    aspect_ratio: float,
+    config: FrameConfig,
+    frame_aspect_ratio: float | None = None,
+) -> VirtualFrame:
     """Create a balanced rectangular frame centered in the preview."""
     aspect = aspect_ratio if aspect_ratio > 1e-6 else (16.0 / 9.0)
+    f_aspect = frame_aspect_ratio if frame_aspect_ratio is not None else config.default_aspect_ratio
     width = 0.46
-    height = max(config.min_height, min(config.max_height, (width * aspect) / config.default_aspect_ratio))
+    height = max(config.min_height, min(config.max_height, (width * aspect) / max(f_aspect, 0.25)))
     return VirtualFrame(
         center_x=0.5,
         center_y=0.5,
@@ -199,8 +204,21 @@ class FrameController:
 
     def show_default(self, aspect_ratio: float) -> VirtualFrame:
         """Show a centered locked frame (for keyboard fallback)."""
-        self.frame = default_center_frame(aspect_ratio, self.config)
+        self.frame = default_center_frame(
+            aspect_ratio, self.config, frame_aspect_ratio=self.frame_aspect_ratio
+        )
         self._has_smoothed = True
+        return self.frame
+
+    def set_aspect_ratio(self, ratio: float, preview_aspect: float) -> VirtualFrame:
+        """Update the target frame aspect ratio and adjust visible frame height."""
+        self.frame_aspect_ratio = max(0.25, float(ratio))
+        if not self.frame.is_visible:
+            return self.frame
+        aspect = preview_aspect if preview_aspect > 1e-6 else (16.0 / 9.0)
+        new_h = (self.frame.width * aspect) / self.frame_aspect_ratio
+        new_h = max(self.config.min_height, min(self.config.max_height, new_h))
+        self.frame = replace(self.frame, height=new_h)
         return self.frame
 
     def update_from_pinches(

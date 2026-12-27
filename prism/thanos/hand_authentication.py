@@ -4,19 +4,28 @@ from __future__ import annotations
 
 import math
 
+from pathlib import Path
+
 from prism.config import ThanosConfig
 from prism.hand_tracking import TrackedHand
-
-WRIST = 0
-INDEX_MCP = 5
-MIDDLE_MCP = 9
-PINKY_MCP = 17
+from prism.thanos.hand_pose import INDEX_MCP, MIDDLE_MCP, PINKY_MCP, REQUIRED_LANDMARKS, RING_MCP, WRIST
+from prism.thanos.train_11k_hands import DEFAULT_OUTPUT_MODEL, predict_palmar_probability
 
 
-def palm_facing_camera(hand: TrackedHand, config: ThanosConfig, mirrored: bool = True) -> bool:
+def palm_facing_camera(
+    hand: TrackedHand,
+    config: ThanosConfig,
+    mirrored: bool = True,
+    aspect_model_path: Path | None = DEFAULT_OUTPUT_MODEL,
+) -> bool:
     lm = hand.landmarks
-    if len(lm) < 18:
+    if len(lm) < REQUIRED_LANDMARKS:
         return False
+    # Optional learned classifier trained locally on 11k Hands (if present).
+    if aspect_model_path is not None and aspect_model_path.exists():
+        prob = predict_palmar_probability(aspect_model_path, hand)
+        if prob is not None:
+            return prob >= 0.5
     wrist = lm[WRIST]
     index = lm[INDEX_MCP]
     pinky = lm[PINKY_MCP]
@@ -27,6 +36,15 @@ def palm_facing_camera(hand: TrackedHand, config: ThanosConfig, mirrored: bool =
     if hand.handedness.lower() == "left":
         expected *= -1.0
     return cross * expected > 0.0
+
+
+def _palm_anchor_point(hand: TrackedHand) -> tuple[float, float]:
+    """Stable palm center computed across the MCP arch + wrist."""
+    lm = hand.landmarks
+    indices = (WRIST, INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP)
+    cx = sum(lm[i].x for i in indices) / len(indices)
+    cy = sum(lm[i].y for i in indices) / len(indices)
+    return (cx, cy)
 
 
 def landmark_jitter_ratio(history: list[tuple[float, tuple[float, float], float]]) -> float:
@@ -65,7 +83,7 @@ class HandAuthenticator:
         timestamp_s: float,
         mirrored: bool = True,
     ) -> tuple[TrackedHand | None, str]:
-        candidates = [hand for hand in hands if len(hand.landmarks) >= 18]
+        candidates = [hand for hand in hands if len(hand.landmarks) >= REQUIRED_LANDMARKS]
         if not candidates:
             self.visible = False
             self.valid = False
@@ -109,8 +127,8 @@ class HandAuthenticator:
             ),
             1e-4,
         )
-        wrist = lm[WRIST]
-        self._history.append((timestamp_s, (wrist.x, wrist.y), palm_size))
+        anchor = _palm_anchor_point(selected)
+        self._history.append((timestamp_s, anchor, palm_size))
         cutoff = timestamp_s - self.config.validation_s
         self._history = [item for item in self._history if item[0] >= cutoff]
         jitter = landmark_jitter_ratio(self._history)
