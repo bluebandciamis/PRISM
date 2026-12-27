@@ -60,6 +60,14 @@ MASK_MODE_ORDER: tuple[MaskMode, ...] = (
     MaskMode.OBJECT_EXCLUDE,
 )
 
+FRAME_ASPECT_PRESETS: tuple[tuple[str, float], ...] = (
+    ("16:9", 16.0 / 9.0),
+    ("4:3", 4.0 / 3.0),
+    ("1:1", 1.0),
+    ("9:16", 9.0 / 16.0),
+    ("21:9", 21.0 / 9.0),
+)
+
 
 class InteractionState(Enum):
     """Explicit gesture-driven interaction states."""

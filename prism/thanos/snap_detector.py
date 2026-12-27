@@ -9,11 +9,7 @@ from enum import Enum
 
 from prism.config import ThanosConfig
 from prism.hand_tracking import TrackedHand
-
-WRIST = 0
-THUMB_TIP = 4
-MIDDLE_MCP = 9
-MIDDLE_TIP = 12
+from prism.thanos.hand_pose import MIDDLE_MCP, MIDDLE_TIP, REQUIRED_LANDMARKS, THUMB_TIP, WRIST, compute_finger_curls
 
 
 class SnapPhase(str, Enum):
@@ -51,7 +47,7 @@ class SnapDetector:
 
     def _distance(self, hand: TrackedHand) -> float:
         lm = hand.landmarks
-        if len(lm) < 13:
+        if len(lm) < REQUIRED_LANDMARKS:
             return 1.0
         thumb = lm[THUMB_TIP]
         middle = lm[MIDDLE_TIP]
@@ -117,7 +113,11 @@ class SnapDetector:
                         approach_quality = min(1.0, self._approach_speed / 3.0)
                         contact_quality = 0.70
                         release_quality = min(1.0, release_velocity / max(self.config.release_velocity_threshold, 1e-4))
-                        score = 0.35 * approach_quality + 0.35 * contact_quality + 0.30 * release_quality
+                        # Small posture bonus from 21-point ring/pinky curl during real snaps.
+                        curls = compute_finger_curls(hand)
+                        support_curl = 0.5 * (curls.get("ring", 0.0) + curls.get("pinky", 0.0))
+                        posture_bonus = 0.04 if support_curl >= 0.35 else 0.0
+                        score = min(1.0, 0.35 * approach_quality + 0.35 * contact_quality + 0.30 * release_quality + posture_bonus)
                         if score >= self.config.snap_confidence_threshold:
                             fired = True
                             self._cooldown_until_s = timestamp_s + self.config.cooldown_s

@@ -86,6 +86,9 @@ $py = "$env:LOCALAPPDATA\prism-venv\Scripts\python.exe"
 | `+` / `-` | Scale frame up / down |
 | `,` / `.` | Decrease / increase effect intensity |
 | `M` | Cycle mask mode (`INSIDE` → `OUTSIDE` → `OBJ+FRAME` → `OBJ ONLY` → `BG ONLY`) |
+| `V` | Cycle frame aspect ratio (`16:9` → `4:3` → `1:1` → `9:16` → `21:9`) |
+| `Enter` / `F12` | Save explicit PNG snapshot (frame + active effect) to `captures/` |
+| `G` / `/` | Toggle gesture & controls guide overlay |
 | `L` | Toggle 21-point hand landmark debug overlay |
 | `Y` | Toggle optional YOLO object detection |
 | `O` | Cycle YOLO class filter (`ALL` / detected classes) |
